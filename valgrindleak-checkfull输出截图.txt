@@ -1,0 +1,28 @@
+==1166== Memcheck, a memory error detector
+==1166== Copyright (C) 2002-2017, and GNU GPL'd, by Julian Seward et al.
+==1166== Using Valgrind-3.18.1 and LibVEX; rerun with -h for copyright info
+==1166== Command: ./build_wsl/mrag --ingest ./test.txt ./test.db
+==1166== 
+开始切分文档并构建知识库...
+文档已被成功切分为 1 个块。
+正在嵌入向量进度: 1 / 1
+知识库构建完毕，已保存到: ./test.db
+==1166== 
+==1166== HEAP SUMMARY:
+==1166==     in use at exit: 3,576 bytes in 9 blocks
+==1166==   total heap usage: 27,686 allocs, 27,677 frees, 41,056,428 bytes allocated
+==1166== 
+==1166== 960 bytes in 3 blocks are possibly lost in loss record 6 of 7
+==1166==    at 0x484DA83: calloc (in /usr/libexec/valgrind/vgpreload_memcheck-amd64-linux.so)
+==1166==    by 0x40147D9: calloc (rtld-malloc.h:44)
+==1166==    by 0x4FDA7B4: pthread_create@@GLIBC_2.34 (pthread_create.c:647)
+==1166==    by 0x53F885A: ??? (in /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0)
+==1166==    by 0x53EDCF0: GOMP_parallel (in /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0)
+==1166==    by 0x5264D28: ggml_graph_compute (in /mnt/c/.../libggml-cpu.so.0.13.1)
+==1166== 
+==1166== LEAK SUMMARY:
+==1166==    definitely lost: 0 bytes in 0 blocks
+==1166==    indirectly lost: 0 bytes in 0 blocks
+==1166==      possibly lost: 960 bytes in 3 blocks
+==1166==    still reachable: 2,616 bytes in 6 blocks
+==1166==         suppressed: 0 bytes in 0 blocks

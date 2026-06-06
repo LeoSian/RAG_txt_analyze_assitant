@@ -1,0 +1,9 @@
+# 忽略所有编译输出文件夹
+build/
+build_wsl/
+build_win/
+
+# 强烈建议：忽略大文件（GitHub 限制单文件不能超过 100MB）
+models/
+*.db
+*.tar.xz
