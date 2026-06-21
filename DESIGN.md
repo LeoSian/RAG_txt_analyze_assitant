@@ -1,50 +1,109 @@
-# Local RAG QA System - 设计说明文档
+# MRAG (Micro RAG) 系统设计文档
+
+本文档详细介绍了本项目（基于 `llama.cpp` 的本地检索增强生成问答系统）的架构设计、核心模块职责、关键技术实现细节以及已知局限性。
 
 ## 1. 系统架构图
-系统采用经典的 RAG (Retrieval-Augmented Generation) 架构，整体分为离线建库和在线问答两条链路，由 `MragApp` 统一调度。由于依赖注入的设计，代码做到了高度解耦。
+
+本系统分为两个主要工作流：**离线知识库构建（Ingest）** 和 **在线交互式问答（Chat）**。
 
 ```mermaid
 graph TD
-    Config[config.json] --> AppConfig(AppConfig)
-    AppConfig --> MragApp
-    
-    subgraph 离线建库链路
-        Txt[小说 TXT] --> DocumentProcessor
-        DocumentProcessor --> |生成 Chunks| EmbeddingEngine
-        EmbeddingEngine --> |追加向量| VectorDB
-        VectorDB --> |序列化| DBFile[(knowledge.db)]
+    subgraph "核心配置层"
+        Config[AppConfig / config.json]
     end
-    
-    subgraph 在线问答链路
-        DBFile --> |反序列化| VectorDB_Chat(VectorDatabase)
-        User[用户输入] --> EmbeddingEngine_Chat(EmbeddingEngine)
-        EmbeddingEngine_Chat --> |Query Vector| VectorDB_Chat
-        VectorDB_Chat --> |Top K Chunks| GenerationEngine
-        GenerationEngine --> |Streaming| Output[控制台输出]
+
+    subgraph "离线建库流 (Ingest)"
+        TXT[Raw Text Files] -->|读取与智能正则| DP[DocumentProcessor]
+        DP -->|切分为 Chunk| EE1[EmbeddingEngine]
+        EE1 -->|llama_get_embeddings_seq| Vector[Vector Array]
+        Vector -->|写入| DB[VectorDatabase]
+        DB -->|二进制持久化| Disk[(Local .db File)]
     end
-    
-    MragApp --> 离线建库链路
-    MragApp --> 在线问答链路
+
+    subgraph "在线问答流 (Chat)"
+        User[User Query] --> EE2[EmbeddingEngine]
+        EE2 -->|Query Vector| Search[Top-K Cosine Search]
+        Disk -.->|加载反序列化| DB2[VectorDatabase]
+        DB2 --> Search
+        Search -->|Retrieved Chunks| Context[Prompt Assembly]
+        Context --> GE[GenerationEngine]
+        GE -->|Stream Decode & Holdback| Output[Final Answer]
+    end
+
+    Config -.-> EE1
+    Config -.-> EE2
+    Config -.-> GE
+    Config -.-> DP
 ```
 
-## 2. 各类职责说明
+---
 
-### 2.1 核心组件
-*   **`AppConfig`**：负责解析 `config.json`，集中管理模型路径、层数、检索参数等。如果文件不存在或解析失败，能提供合理的默认值。
-*   **`DocumentProcessor`**：静态工具类。负责读取 UTF-8 文本，提取章节名，并根据设置的 `chunk_size` 和 `overlap_size` 将文本切分。内部实现了 `nextUtf8Boundary` 以确保多字节字符不被截断。
-*   **`Chunk`**：作为系统中流转的基本数据单元，封装了 ID、文本、章节元数据以及生成的特征向量。自身提供了二进制的 `serialize` 和 `deserialize` 能力。
-*   **`VectorDatabase`**：底层利用 `std::vector<Chunk>` 存储数据，使用 `std::priority_queue`（最小堆）实现高效的 $O(N \log K)$ Top-K 余弦相似度检索。负责数据库的磁盘持久化，包含 Magic Number 校验。
+## 2. 核心类与职责说明
 
-### 2.2 模型与引擎封装 (RAII & 继承体系)
-*   **`LlamaModelBase`**：模型管理基类，负责封装 `llama_model*` 和 `llama_context*`。严格遵循 C++ **五法则**（禁用拷贝、实现 `noexcept` 移动），并在析构函数中释放资源，保证内存安全。
-*   **`EmbeddingEngine`**：继承自 `LlamaModelBase`，负责将输入的文本（Chunk 或 Query）转换为高维浮点向量。
-*   **`GenerationEngine`**：继承自 `LlamaModelBase`，负责拼接 ChatML 格式的 Prompt，维护采样链 (`llama_sampler`)，并以流式输出的方式打印大模型的推理结果。
+系统采用高度模块化的面向对象（OOP）设计，各司其职，遵循单一职责原则。
 
-### 2.3 应用顶层
-*   **`MragApp`**：作为整个系统的入口门面。内部利用声明顺序（`BackendGuard` 先声明，引擎后声明）的技巧，确保 `llama_backend_init` 最先执行，并在所有模型释放后再执行 `llama_backend_free`。
+### 2.1 基础设施层
+- **`AppConfig` (config.h / config.cc)**
+  - **职责**：负责解析 `config.json`，集中管理超参数（模型路径、GPU 层数、Chunk 长度、检索 Top-K、采样温度等）。
+  - **亮点**：支持在问答界面通过 `/reload` 命令热重载，无需重启应用即可切换模型或调整采样参数。
 
-## 3. 面向对象原则与 C++ 特性应用
-*   **RAII 与所有权**：全系统杜绝了裸指针传递，对于 `llama.cpp` 返回的局部资源（如 `llama_batch`, `llama_sampler`），都在异常可能发生前确保了释放；对于跨越函数周期的资源（模型、上下文），则交由基类析构管理。
-*   **C++23 特性**：放弃 `<iostream>` 的 `cout` 运算符重载方式，全方位应用 `<print>` 库提供的 `std::print` 和 `std::println`，实现类型安全的格式化输出。
-*   **强异常安全**：由于构造函数没有返回值，对于 `LlamaModelBase` 的初始化、文件系统的打开失败等，系统均通过 `throw std::runtime_error` 在第一时间报错并拦截，绝不建立非法的半成品对象。
-*   **零法则**：`AppConfig`、`Chunk`、`VectorDatabase` 等组合了 `std::string` 和 `std::vector` 的值类型对象，直接运用零法则，将内存管理完全委托给标准库。
+- **`Chunk` (chunk.h / chunk.cc)**
+  - **职责**：作为数据载体（Value Object），封装文本片段的 ID、原始内容、元数据（章节名）及其对应的语义向量。
+  - **亮点**：提供底层的二进制序列化/反序列化（`serialize` / `deserialize`）方法，结合 `reinterpret_cast` 实现紧凑的 I/O。
+
+### 2.2 数据处理层
+- **`DocumentProcessor` (document.h / document.cc)**
+  - **职责**：读取外部 txt 文本文件，并使用滑动窗口（Chunk Size + Overlap）将长文本切分为小片段。
+  - **亮点**：
+    1. 包含 `findSentenceBoundary` 和 `nextUtf8Boundary` 确保切分不会把 UTF-8 中文切碎导致乱码。
+    2. 使用 `std::regex` 智能提取章节标题（支持“第X回”和“危机纪元”等格式），丰富 Chunk 的元数据。
+
+- **`VectorDatabase` (vectordatabase.h / vectordatabase.cc)**
+  - **职责**：在内存中维护 Chunk 集合，负责向磁盘的持久化保存与加载，以及执行相似度检索。
+  - **亮点**：使用 `std::priority_queue` 配合自定义的 `CompareMinHeap`，以 $O(N \log K)$ 的时间复杂度高效执行 Top-K 余弦相似度搜索。
+
+### 2.3 大模型驱动层 (基于 llama.cpp)
+- **`LlamaModelBase` (llamamodel.h / llamamodel.cc)**
+  - **职责**：作为大模型的基类，封装 `llama_model` 和 `llama_context` 的初始化及生命周期。
+  - **亮点**：应用了 **RAII（资源获取即初始化）** 和现代 C++ 的**移动语义（Move Semantics）**，妥善管理了 C 风格的裸指针。
+
+- **`EmbeddingEngine` (继承自 LlamaModelBase)**
+  - **职责**：利用 BGE-Small 等嵌入模型，将输入文本转换为高维浮点数组（语义向量）。
+  - **亮点**：配置 `LLAMA_POOLING_TYPE_MEAN`（均值池化），并通过 `batch.logits[i] = true` 激活所有 token 状态，最终使用 `llama_get_embeddings_seq` 提取序列级语义向量，有效解决了长文本嵌入失效的问题。
+
+- **`GenerationEngine` (继承自 LlamaModelBase)**
+  - **职责**：负责根据组装好的 ChatML 格式 Prompt 自回归生成最终回答。
+  - **亮点**：
+    1. **指令约束**：通过 System Prompt 约束模型只依据[参考上下文]作答、标注出处章节，且在上下文没有答案时回答“根据当前片段无法得知”，避免编造（幻觉）。
+    2. **防泄露缓冲区 (Holdback Buffer)**：由于模型是逐字符输出，特殊的控制词 `<|im_end|>` 可能污染终端。引擎内部实现了一个滑动探测窗口，精准拦截控制词前缀，实现了干净的流式打印。
+    3. 局部 RAII 防护机制（`LlamaBatchGuard` / `LlamaSamplerGuard`），确保任何阶段由于异常或结束导致退出时，都不会造成内存泄漏。
+
+### 2.4 应用编排层
+- **`MragApp` (mragapp.h / mragapp.cc)**
+  - **职责**：应用的顶层大管家。组装并协调所有模块，暴露出 `buildKnowledgeBase` 和 `chatLoop` 两个顶层业务接口。
+  - **亮点**：通过 `BackendGuard` 封装全局 `llama_backend_init/free` 调用；并在 `main.cc` 中由 `LlamaLoggerGuard` 注册空日志回调，屏蔽 llama.cpp 底层日志，提供整洁的 CLI 交互界面。
+
+---
+
+## 3. 关键架构决策与技术亮点
+
+1. **移动语义（Move Semantics）的运用**
+   在 `DocumentProcessor` 生成大量的 Chunk 时，没有使用深拷贝，而是使用了 `std::make_move_iterator` 和 `std::move`，直接转移 `std::string` 和 `std::vector` 的内存控制权——避免了对 N 个 Chunk 内容的深拷贝（每个 Chunk 只转移内部指针，不复制底层数据）。
+   
+2. **严格的内存安全 (RAII 贯彻始终)**
+   由于 `llama.cpp` 是一个典型的 C 语言库，到处充斥着手动内存申请与释放的陷阱。本系统通过设计 `LlamaBatchGuard` 等封装，将所有资源释放动作绑定在 C++ 的栈展开机制（析构函数）中，有效消除了潜在的内存泄漏点。
+
+3. **应对复读与长上下文崩坏的策略**
+   小参数量化模型容易进入“复读机”状态、反复输出同一段。引擎通过：
+   - 在采样链最前加入**重复惩罚**（`llama_sampler_init_penalties`），压制反复复读（不改变 top_k→top_p→temperature→dist 的相对顺序）。
+   - 关闭 `parse_special` 防止非法词组崩溃。
+   - 检测 EOS/EOG 控制词立即终止解码循环。
+   多管齐下保障了系统的健壮性。
+
+---
+
+## 4. 已知局限性 (Known Limitations)
+
+1. **跨章节或深度推理能力受限**：由于受限于小型量化模型（1.5B）以及基于字面相似度的向量检索（Embedding），对于“关羽使用的武器”这类在原文中表述为“云长造青龙偃月刀”的细节，向量检索很难将问题与相隔较远或字词差异过大的原文强行关联，从而导致大模型返回“根据当前片段无法得到”。
+2. **纯 CPU 推理速度**：尽管配置了 `-j4` 及多线程优化，且由于环境因素未能深度绑定 GPU 推理（如 CUDA），生成长文本的速度仍有提升空间。
+3. **中文标点截断的极限情况**：如果遇到了全篇没有任何正规标点（或全角标点）的极端死板文本，句子边界切分算法只能退化为单纯的 UTF-8 字节硬切分，可能导致长句被斩断，稍微影响大模型的上下文理解。

@@ -1,12 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(MragSystem)
 
-# ============================================================================
-# CMake 构建配置与非功能需求落实 (4.1 编译与环境)
-# ============================================================================
-# - 语言标准：严格遵循现代 C++ 规范，启用 C++23 以支持 std::print 等新特性，
-#   完全向下兼容 C++17 或以上标准的要求。
-# - 构建要求：此工程可在 Linux x86-64 优化设计，保证在 Ubuntu 22.04 / 24.04 等发行版上的良好表现。
+# - 语言标准：遵循现代 C++ 规范，启用 C++23 以支持 std::print 等新特性，
+#   向下兼容 C++17 或以上标准。
+# - 构建要求：此工程可在 Linux x86-64 上运行，保证在 Ubuntu 22.04 / 24.04 等发行版上良好运行。
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +12,7 @@ set(CMAKE_TLS_VERIFY FALSE)
 include(FetchContent)
 
 # 1. 自动拉取 nlohmann/json (Header-only 依赖)
-# 通过 Git 在线获取源码，而非写死本地路径，严格遵循跨平台部署的“自动拉取”需求。
+# 通过 Git 在线获取源码，而非写死本地路径，遵循跨平台部署的“自动拉取”需求。
 FetchContent_Declare(
     json
     GIT_REPOSITORY https://github.com/nlohmann/json.git
@@ -30,10 +27,11 @@ set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Build examples" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Build server" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "Disable native compilation" FORCE)
 
+# 钉死到本人验证可编译通过的发布 tag，避免 master 漂移导致 API 不兼容
 FetchContent_Declare(
     llama
     GIT_REPOSITORY https://github.com/ggerganov/llama.cpp.git
-    GIT_TAG        master
+    GIT_TAG        b9536
 )
 FetchContent_MakeAvailable(llama)
 
@@ -50,7 +48,7 @@ add_executable(mrag
     src/mragapp.cc
 )
 
-# 严格按要求将项目内部代码正确链接到 llama, ggml 与 nlohmann_json 库
+# 项目内部代码正确链接到 llama, ggml 与 nlohmann_json 库
 target_link_libraries(mrag PRIVATE 
     llama 
     ggml 

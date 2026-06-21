@@ -5,9 +5,8 @@
 
 class MragApp {
 private:
-    // 对象生命周期中，类对象的成员是“按照声明顺序”进行构造，并“逆序”析构。
-    // 所以把 BackendGuard 放在成员列表最前，它就会第一个调用 llama_backend_init，
-    // 并在整个 App 销毁时，最后一个被析构调用 llama_backend_free，从而安全包裹后续所有的引擎对象。
+    // 成员按声明顺序构造、逆序析构。把 BackendGuard 放第一个，它就最先 backend_init、最后 backend_free，
+    // 正好把后面那些引擎对象包在中间——保证后端比引擎先开、比引擎晚关。
     struct BackendGuard {
         BackendGuard();
         // 析构函数绝不能抛异常，这里用 noexcept 兜底
@@ -18,8 +17,7 @@ private:
         BackendGuard& operator=(const BackendGuard&) = delete;
     } backend_guard_;
 
-    // 引用类型只是“借用”，如果原对象被销毁就会变成危险的悬空指针/引用。
-    // 所以这里按值（Value Type）存储 AppConfig，确保对象各自独立，互不影响。
+    // 这里按值存 AppConfig、不存引用：存引用万一原对象没了就成悬空引用了，按值各管各的更稳
     AppConfig config_;
 
 public:
